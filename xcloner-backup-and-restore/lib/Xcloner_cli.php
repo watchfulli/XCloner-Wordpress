@@ -15,206 +15,54 @@ use splitbrain\PHPArchive\FileInfoException;
 
 class Xcloner_cli
 {
-    private $argv;
-
     /** @var Xcloner */
     private $xcloner_container;
 
-    public function __construct($argv) {
-        $this->argv = $argv;
-    }
-
-    public function should_run()
-    {
-        if (php_sapi_name() !== 'cli') {
-            return false;
-        }
-
-        if (defined('WP_CLI') && WP_CLI === true) {
-            return true;
-        }
-
-        if (isset($this->argv) && basename($this->argv[0]) === 'xcloner.php') {
-            return true;
-        }
-
-        return false;
-    }
-
-
-    /**
-     * @throws ArchiveIllegalCompressionException
-     * @throws ArchiveIOException
-     */
-    public function run($argv = array(), $opts = array())
-    {
-        if (!$this->should_run()) {
-            return;
-        }
-
-        if (defined('WP_CLI') && WP_CLI === true) {
-            $this->do_wp_cli_execution();
-            return;
-        }
-
-        $this->do_cli_execution($argv);
-    }
-
-    private function do_wp_cli_execution()
+    public static function register_command()
     {
         \WP_CLI::add_command(
             'xcloner_generate_backup',
-            /**
-             * XCloner Generate backup based on supplied profile Name or ID
-             *
-             * [--profile=<profile>]
-             * : backup profile name or id
-             *
-             * [--encrypt=<backup_name>]
-             * : encrypt backup archive
-             *
-             * [--decrypt=<backup_name>]
-             * : decrypt backup archive
-             *
-             * [--key=<encryption_key>]
-             * : custom encryption/decryption key
-             *
-             * [--list=<backup_name>]
-             * : list backup archive contents
-             *
-             * @when before_wp_load
-             */
-            function ($args, $assoc_args) {
+            function ($args, $options) {
                 if (\WP_CLI::get_config('quiet')) {
-                    $assoc_args['quiet'] = true;
+                    $options['quiet'] = true;
                 }
-                $this->argv = $args;
-                $this->do_cli_execution($assoc_args);
-            }
+
+                if (!array_intersect(array('profile', 'list', 'encrypt', 'decrypt'), array_keys($options))) {
+                    \WP_CLI::error('Specify --profile, --list, --encrypt or --decrypt.');
+                }
+
+                try {
+                    (new self())->execute($options);
+                } catch (\Throwable $e) {
+                    \WP_CLI::error($e->getMessage());
+                }
+            },
+            array(
+                'when' => 'after_wp_load',
+                'shortdesc' => 'Run an XCloner backup profile or manage a backup archive.',
+                'synopsis' => '[--profile=<profile>] [--list=<archive>] [--encrypt=<archive>] [--decrypt=<archive>] [--key=<key>]',
+            )
         );
     }
 
-    /**
-     * Execute xcloner in CLI mode
-     *
-     * @param array $opts
-     * @return void
-     * @throws ArchiveIOException
-     * @throws ArchiveIllegalCompressionException
-     * @throws Exception
-     */
-    private function do_cli_execution($opts = array())
+    private function execute($options)
     {
-        if (!sizeof($opts)) {
-            $opts = getopt('v::p:h::q::e:d:k:l:', array('verbose::', 'profile:', 'help::', 'quiet::', 'encrypt:', 'decrypt:', 'key:', 'list:'));
-        }
-
-        if ($this->should_print_help($opts)) {
-            $this->print_help();
-            exit;
-        }
-
-        if ($this->should_be_quiet($opts)) {
+        if (isset($options['quiet']) && !defined('XCLONER_DISABLE_OUTPUT')) {
             define('XCLONER_DISABLE_OUTPUT', true);
-        }
-
-        $this->load_wordpress();
-
-        if (
-            !defined('WP_DEBUG') && !defined('WP_DEBUG_DISPLAY')
-        ) {
-            define('WP_DEBUG', $this->should_be_verbose($opts));
-            define('WP_DEBUG_DISPLAY', $this->should_be_verbose($opts));
         }
 
         $this->xcloner_container = new Xcloner();
 
-        // --list|l list backup archive
-        if ($this->should_list_backup_contents($opts)) {
-            $this->list_backup_contents($opts);
-            exit;
+        if (isset($options['list'])) {
+            $this->list_backup_contents($options['list']);
+        } elseif (isset($options['encrypt'])) {
+            $this->encrypt_backup($options['encrypt'], $options['key'] ?? null);
+        } elseif (isset($options['decrypt'])) {
+            $this->decrypt_backup($options['decrypt'], $options['key'] ?? null);
+        } elseif (isset($options['profile'])) {
+            $this->execute_backup($options['profile']);
         }
-
-        // --encrypt|e encrypt backup archive
-        if ($this->should_encrypt_backup($opts)) {
-            $this->encrypt_backup($opts);
-            exit;
-        }
-
-        // --decrypt|d decrypt backup archive
-        if ($this->should_decrypt_backup($opts)) {
-            $this->decrypt_backup($opts);
-            exit;
-        }
-
-        // --profile|p backup profile name or id
-        if ($this->should_execute_backup($opts)) {
-            $this->execute_backup($opts);
-            exit;
-        }
-
-        $this->print_help();
     }
-
-    private function should_print_help($opts)
-    {
-        return
-            isset($opts['h']) ||
-            isset($opts['help']) ||
-            !sizeof($opts);
-    }
-
-    private function print_help()
-    {
-        echo "-h                        Display help" . PHP_EOL; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped
-        echo "-p <profile name>         Specify the backup profile name or ID" . PHP_EOL; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped
-        echo "-e <backup name>          Encrypt backup file" . PHP_EOL; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped
-        echo "-d <backup name>          Decrypt backup file" . PHP_EOL; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped
-        echo "-k <encryption key>       Encryption/Decryption Key" . PHP_EOL; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped
-        echo "-l <backup name>          List files inside backup" . PHP_EOL; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped
-        echo "-v                        Verbose output" . PHP_EOL; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped
-        echo "-q                        Disable output" . PHP_EOL; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped
-    }
-
-    /**
-     * @throws Exception
-     */
-    private function load_wordpress()
-    {
-	    if ( $this->is_wordpress_loaded() ) {
-		    return;
-	    }
-		
-        $wp_load_path = XCLONER_PLUGIN_DIR . '/../../../wp-load.php';
-        if (!file_exists($wp_load_path)) {
-            throw new Exception('Can\'t find WordPress load file (wp-load.php)');
-        }
-
-        require_once($wp_load_path);
-    }
-	
-	private function is_wordpress_loaded() {
-		return defined( 'ABSPATH' );
-	}
-
-    private function should_list_backup_contents($opts)
-    {
-        return isset($opts['l']) || isset($opts['list']);
-    }
-
-    private function get_backup_name_to_list($opts)
-    {
-        if (isset($opts['l'])) {
-            return $opts['l'];
-        }
-
-        if (isset($opts['list'])) {
-            return $opts['list'];
-        }
-
-        return '';
-    }
-
 
     /**
      * @throws FileNotFoundException
@@ -222,15 +70,13 @@ class Xcloner_cli
      * @throws ArchiveIOException
      * @throws Exception
      */
-    private function list_backup_contents($opts)
+    private function list_backup_contents($backup_name)
     {
-        $backup_name = $this->get_backup_name_to_list($opts);
-
         $xcloner_settings = $this->xcloner_container->get_xcloner_settings();
         $xcloner_file_system = $this->xcloner_container->get_xcloner_filesystem();
 
         if ($this->xcloner_container->get_xcloner_encryption()->is_encrypted_file($backup_name)) {
-            die(sprintf("%s file is encrypted, please decrypt it first! " . PHP_EOL, $backup_name)); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped
+            \WP_CLI::error(sprintf('%s is encrypted. Decrypt it before listing its contents.', $backup_name));
         }
 
         $tar = $this->xcloner_container->get_archive_system();
@@ -252,102 +98,23 @@ class Xcloner_cli
         }
     }
 
-    private function get_encryption_key_from_arguments($opts)
+    private function encrypt_backup($backup_name, $key)
     {
-        if (isset($opts['k'])) {
-            return $opts['k'];
-        }
-
-        if (isset($opts['key'])) {
-            return $opts['key'];
-        }
-
-        return null;
-    }
-
-    private function should_encrypt_backup($opts)
-    {
-        return isset($opts['e']) || isset($opts['encrypt']);
-    }
-
-    private function get_backup_name_to_encrypt($opts)
-    {
-        if (isset($opts['e'])) {
-            return $opts['e'];
-        }
-
-        if (isset($opts['encrypt'])) {
-            return $opts['encrypt'];
-        }
-
-        return '';
-    }
-
-    private function encrypt_backup($opts)
-    {
-        $backup_name = $this->get_backup_name_to_encrypt($opts);
         if ($this->xcloner_container->get_xcloner_encryption()->is_encrypted_file($backup_name)) {
-            die(sprintf('File %s is already encrypted'. PHP_EOL, $backup_name)); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped
+            \WP_CLI::error(sprintf('File %s is already encrypted.', $backup_name));
         }
-        $this->xcloner_container->get_xcloner_encryption()->encrypt_file($backup_name, "", $this->get_encryption_key_from_arguments($opts), 0, 0, true, true);
+        $this->xcloner_container->get_xcloner_encryption()->encrypt_file($backup_name, "", $key, 0, 0, true, true);
         echo sprintf('File %s encrypted successfully'. PHP_EOL, $backup_name); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped
     }
 
-    private function should_decrypt_backup($opts)
+    private function decrypt_backup($backup_name, $key)
     {
-        return isset($opts['d']) || isset($opts['decrypt']);
-    }
-
-    private function get_backup_name_to_decrypt($opts)
-    {
-        if (isset($opts['d'])) {
-            return $opts['d'];
-        }
-
-        if (isset($opts['decrypt'])) {
-            return $opts['decrypt'];
-        }
-
-        return '';
-    }
-
-    private function decrypt_backup($opts)
-    {
-        $backup_name = $this->get_backup_name_to_decrypt($opts);
         if (!$this->xcloner_container->get_xcloner_encryption()->is_encrypted_file($backup_name)) {
-            die(sprintf('File %s is already decrypted' . PHP_EOL, $backup_name)); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped
+            \WP_CLI::error(sprintf('File %s is already decrypted.', $backup_name));
         }
 
-        $this->xcloner_container->get_xcloner_encryption()->decrypt_file($backup_name, "", $this->get_encryption_key_from_arguments($opts), 0, 0, true);
+        $this->xcloner_container->get_xcloner_encryption()->decrypt_file($backup_name, "", $key, 0, 0, true);
         echo sprintf('File %s decrypted successfully' . PHP_EOL, $backup_name); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped
-    }
-
-    private function should_be_verbose($opts)
-    {
-        return (isset($opts['v']) || isset($opts['verbose'])) && !$this->should_be_quiet($opts);
-    }
-
-    private function should_be_quiet($opts)
-    {
-        return isset($opts['q']) || isset($opts['quiet']);
-    }
-
-    private function should_execute_backup($opts)
-    {
-        return isset($opts['p']) || isset($opts['profile']);
-    }
-
-    private function get_profile_name_from_arguments($opts)
-    {
-        if (isset($opts['p'])) {
-            return $opts['p'];
-        }
-
-        if (isset($opts['profile'])) {
-            return $opts['profile'];
-        }
-
-        return null;
     }
 
     /**
@@ -356,16 +123,15 @@ class Xcloner_cli
      * @throws FileInfoException
      * @throws ArchiveIllegalCompressionException
      */
-    private function execute_backup($opts)
+    private function execute_backup($profile_name)
     {
-        $profile_name = $this->get_profile_name_from_arguments($opts);
         try {
             $profile = $this->xcloner_container->get_xcloner_scheduler()->get_schedule_by_id_or_name($profile_name);
         } catch (Exception $e) {
-            die(sprintf('Could not find profile %s', $profile_name)); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped
+            \WP_CLI::error(sprintf('Could not find profile %s.', $profile_name));
         }
 
-        $this->xcloner_container->get_xcloner_scheduler()->xcloner_scheduler_callback($profile['id']);
+        $this->xcloner_container->get_xcloner_scheduler()->run_cli_profile($profile['id']);
     }
 
 }

@@ -10,13 +10,25 @@ License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
 
-XCloner is a backup plugin that allows you to safely back up and restore your WordPress sites. You can send site backups to SFTP, Dropbox, Amazon, Google Drive, Backblaze and other locations.
+Back up, restore, and migrate WordPress sites. Send backups to SFTP, Dropbox, Google Drive, and other remote storage.
 
 == Description ==
 
 [XCloner](https://www.xcloner.com) is a backup plugin that allows you to safely back up and restore your WordPress sites. You can send your site backups to SFTP, Dropbox, Amazon, Google Drive, Backblaze and other locations. You can create backups manually or automatically with XCloner’s built-in scheduler.
 
-XCloner enables you to automatically generate backups with the built-in cron script. These cron jobs can run daily, weekly, monthly or even hourly.
+XCloner can generate backups automatically on a schedule. To run a saved backup profile from system cron, use WP-CLI:
+
+`wp --path=/path/to/wordpress xcloner_generate_backup --profile=PROFILE`
+
+Replace legacy cron entries that run `php .../xcloner.php -p PROFILE` with this command before updating. Set `--path` to the directory containing WordPress and use the same system user that owns the scheduled job, with the permissions needed to read the site and write backups. Multisite jobs should specify the site using `--url`. Other supported options are listed by `wp help xcloner_generate_backup`.
+
+The profile command returns a nonzero exit code if it cannot create the archive or complete the configured remote transfer. If the remote transfer fails after a local backup completes, XCloner keeps the local archive and reports its name.
+
+For command-line archive encryption and decryption, use the same WP-CLI command with `--encrypt=<archive>` or `--decrypt=<archive>`. The command replaces the archive contents in the configured backup storage; run it on a copy if you need to keep the original. Direct CLI execution of `lib/Xcloner_Encryption.php` exits with an error.
+
+Pre-update backups can only include directories inside the configured Backup Start Path. When pre-update backups are enabled, check directory coverage in XCloner's General Options. If the update directory cannot be included, XCloner logs the reason and shows an administrator notice without blocking the automatic update.
+
+Existing exclusion lists keep their previous behavior after upgrading. Review the list in General Options, then select “Apply the reviewed exclusion list using the new rules” and save to switch. In the new mode, blank lines are ignored and all nonblank lines are processed.
 
 XCloner allows you to generate custom backups of any WordPress site, and then restore the backup on any other location with the help of the automatic restore script we provide!
 

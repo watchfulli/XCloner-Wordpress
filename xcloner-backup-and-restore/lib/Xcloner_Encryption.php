@@ -2,6 +2,16 @@
 
 namespace Watchfulli\XClonerCore;
 
+if ( ! defined( 'ABSPATH' ) ) {
+    if ( PHP_SAPI === 'cli' && realpath( $_SERVER['SCRIPT_FILENAME'] ?? '' ) === realpath( __FILE__ ) ) {
+        // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fwrite -- CLI diagnostic; STDERR is not a backup file.
+        fwrite( STDERR, "Use WP-CLI: wp --path=/path/to/wordpress xcloner_generate_backup --encrypt=ARCHIVE (or --decrypt=ARCHIVE). Work on a copy if you need to keep the original.\n" );
+        exit( 1 );
+    }
+
+    exit;
+}
+
 class Xcloner_Encryption
 {
     const FILE_ENCRYPTION_BLOCKS = 1024 * 1024;
@@ -363,22 +373,4 @@ class Xcloner_Encryption
 
         return null;
     }
-}
-
-
-try {
-    if (isset($argv[1])) {
-        //Include autoloader, so Xcloner is defined.
-        //SEE: https://github.com/watchfulli/xcloner-core/issues/3
-        require_once dirname(__FILE__, 2) . '/vendor/autoload.php';
-        $xcloner_encryption = new Xcloner_Encryption(new Xcloner());
-
-        if ($argv[1] == "-e") {
-            $xcloner_encryption->encrypt_file($argv[2], $argv[2] . ".enc", $argv[4], 0, 0, false, true);
-        } elseif ($argv[1] == "-d") {
-            $xcloner_encryption->decrypt_file($argv[2], $argv[2] . ".dec", $argv[4], 0, 0, true);
-        }
-    }
-} catch (\Exception $e) {
-    echo "CAUGHT: " . $e->getMessage(); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped
 }

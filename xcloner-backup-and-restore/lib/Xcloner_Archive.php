@@ -459,6 +459,8 @@ class Xcloner_Archive extends Tar
             ));
 
             $return['finished'] = 1;
+            $return['error'] = true;
+            $return['error_message'] = 'Could not create the backup archive: the file inventory is missing.';
             return $return;
         }
 
@@ -490,7 +492,7 @@ class Xcloner_Archive extends Tar
 
             $line = str_getcsv($current_line_str);
 
-            $relative_path = stripslashes($line[0]);
+            $relative_path = stripslashes($line[0] ?? '');
 
             $start_filesystem = "start_filesystem";
 

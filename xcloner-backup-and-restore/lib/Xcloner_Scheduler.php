@@ -226,7 +226,7 @@ class Xcloner_Scheduler
         );
     }
 
-    private function _xcloner_scheduler_callback($id, $schedule)
+    private function _xcloner_scheduler_callback($id, $schedule, $strict = false)
     {
         set_time_limit(0);
 
@@ -304,6 +304,9 @@ class Xcloner_Scheduler
 
         while (!$return['finished']) {
             $return = $this->xcloner_container->get_archive_system()->start_incremental_backup((array)$schedule['backup_params'], $return['extra'], $init);
+            if ($strict && !empty($return['error'])) {
+                throw new Exception($return['error_message'] ?? 'Could not create the backup archive.');
+            }
             $init = 0;
         }
         $this->logger->print_info(sprintf("File archive process FINISHED."), array("CRON"));
@@ -314,8 +317,9 @@ class Xcloner_Scheduler
             $return['extra']['backup_parent'] = $this->xcloner_container->get_archive_system()->get_archive_name_multipart();
         }
 
-        //Updating schedule last backup archive
-        $this->update_last_backup($schedule['id'], $return['extra']['backup_parent']);
+        if (!$strict) {
+            $this->update_last_backup($schedule['id'], $return['extra']['backup_parent']);
+        }
 
         //Encrypting the backup archive
         $return_encrypted['finished'] = 0;
@@ -346,6 +350,11 @@ class Xcloner_Scheduler
                     true
                 );
 
+                if ($strict && (!$return_encrypted || (!empty($return_encrypted['finished']) &&
+                    !$this->xcloner_container->get_xcloner_encryption()->is_encrypted_file($backup_file)))) {
+                    throw new Exception('Could not encrypt the local backup archive.');
+                }
+
                 if ($return_encrypted['finished']) {
                     ++$part;
 
@@ -357,10 +366,24 @@ class Xcloner_Scheduler
             }
         }
 
-        $additional['backup_size'] = size_format($this->xcloner_container->get_xcloner_filesystem()->get_backup_size($return['extra']['backup_parent']));
+        $filesystem = $this->xcloner_container->get_xcloner_filesystem();
+        $backup_file = $return['extra']['backup_parent'];
+        $storage = $schedule['remote_storage'] ?? '';
+        $delete_local = false;
+        if ($strict) {
+            $size = $this->verify_cli_archive($filesystem, $backup_file);
+            $this->update_last_backup($schedule['id'], $backup_file);
+            if ($storage && $storage !== 'local') {
+                $this->transfer_cli_backup($backup_file, $storage);
+                $delete_local = !empty($schedule['backup_params']->backup_delete_after_remote_transfer);
+            }
+        } else {
+            $size = $filesystem->get_backup_size($backup_file);
+        }
+        $additional['backup_size'] = size_format($size);
 
         //Sending backup to remote storage
-        if (isset($schedule['remote_storage']) && $schedule['remote_storage'] && array_key_exists($schedule['remote_storage'], $this->xcloner_container->get_xcloner_remote_storage()->get_available_storages())) {
+        if (!$strict && $storage && array_key_exists($storage, $this->xcloner_container->get_xcloner_remote_storage()->get_available_storages())) {
             $backup_file = $return['extra']['backup_parent'];
 
             $this->logger->print_info(sprintf("Transferring backup to remote storage %s", strtoupper($schedule['remote_storage'])), array("CRON"));
@@ -382,9 +405,34 @@ class Xcloner_Scheduler
                 $subject = sprintf(__('%1$s - new backup generated %2$s', 'xcloner-backup-and-restore'), $schedule['name'], $return['extra']['backup_parent']); // phpcs:ignore WordPress.WP.I18n.InterpolatedVariableText
 
                 $this->xcloner_container->get_archive_system()->send_notification($to, $from, $subject, $return['extra']['backup_parent'], $schedule, "", $additional);
-            } catch (Exception $e) {
+            } catch (\Throwable $e) {
+                if (!$strict && !$e instanceof Exception) {
+                    throw $e;
+                }
                 $this->logger->error($e->getMessage());
             }
+        }
+
+        if ($strict) {
+            // Housekeeping failures do not invalidate a backup that has already completed.
+            if ($delete_local) {
+                try {
+                    if (!$filesystem->delete_backup_by_name($backup_file)) {
+                        $this->logger->error('Could not delete the local copy after remote transfer.');
+                    }
+                } catch (\Throwable $e) {
+                    $this->logger->error('Could not delete the local copy after remote transfer.');
+                }
+            }
+            foreach (array('backup_storage_cleanup', 'cleanup_tmp_directories', 'remove_tmp_filesystem') as $method) {
+                try {
+                    $filesystem->$method();
+                } catch (\Throwable $e) {
+                    $this->logger->error(sprintf('Backup completed, but %s failed.', $method));
+                }
+            }
+
+            return $return;
         }
 
         //Backup Storage Cleanup
@@ -399,6 +447,63 @@ class Xcloner_Scheduler
         $this->logger->print_info(sprintf("Profile '%s' finished in %d seconds.", $schedule['name'], time() - $start_time), array("CRON"));
 
         return $return;
+    }
+
+    private function verify_cli_archive($filesystem, $backup_file)
+    {
+        $files = array($backup_file);
+        if ($filesystem->is_multipart($backup_file)) {
+            $parts = $filesystem->get_multipart_files($backup_file);
+            if (!$parts) {
+                throw new Exception('The multipart backup has no archive parts.');
+            }
+            $files = array_merge($files, $parts);
+        }
+
+        $storage = $filesystem->get_storage_filesystem();
+        $total = 0;
+        foreach ($files as $file) {
+            $size = $file && $storage->has($file) ? $storage->getSize($file) : false;
+            if (!is_numeric($size) || $size <= 0) {
+                throw new Exception(sprintf('The local backup archive is missing or empty: %s.', $file));
+            }
+            $total += $size;
+        }
+
+        return $total;
+    }
+
+    private function transfer_cli_backup($backup_file, $storage)
+    {
+        $remote = $this->xcloner_container->get_xcloner_remote_storage();
+        if (!isset($remote->get_available_storages()[$storage])) {
+            throw new Exception(sprintf('Remote storage %s is unavailable. The local backup was kept: %s.', $storage, $backup_file));
+        }
+
+        $this->logger->print_info(sprintf('Transferring backup to remote storage %s.', strtoupper($storage)), array('CRON'));
+        $failure = null;
+        try {
+            if ($remote->upload_backup_to_storage($backup_file, $storage)) {
+                return;
+            }
+        } catch (\Throwable $e) {
+            $failure = $e;
+        }
+
+        throw new Exception(sprintf('Remote transfer to %s failed. The local backup was kept: %s.', $storage, $backup_file), 0, $failure);
+    }
+
+    /**
+     * Run a WP-CLI profile and propagate failures to the command.
+     */
+    public function run_cli_profile($id)
+    {
+        $schedule = $this->get_schedule_by_id($id);
+        if ($this->xcloner_container->get_xcloner_settings()->get_xcloner_option('xcloner_disable_email_notification')) {
+            $schedule['backup_params']->email_notification = '';
+        }
+
+        return $this->_xcloner_scheduler_callback($id, $schedule, true);
     }
 
     /**

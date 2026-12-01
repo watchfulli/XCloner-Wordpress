@@ -18,12 +18,18 @@
  * Version: 4.8.9
  * Author: watchful
  * Author URI: https://watchful.net/
- * License: GPL-2.0+
- * License URI: http://www.gnu.org/licenses/gpl-2.0.txt
+ * License: GPLv2 or later
+ * License URI: https://www.gnu.org/licenses/gpl-2.0.html
  * Text Domain: xcloner-backup-and-restore
  * Domain Path: /languages
  */
 if ( ! defined( 'ABSPATH' ) ) {
+    if ( PHP_SAPI === 'cli' && realpath( $_SERVER['SCRIPT_FILENAME'] ?? '' ) === realpath( __FILE__ ) ) {
+        // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fwrite -- CLI diagnostic; STDERR is not a backup file.
+        fwrite( STDERR, "XCloner requires WP-CLI. Use: wp --path=/path/to/wordpress xcloner_generate_backup --profile=PROFILE\n" );
+        exit( 1 );
+    }
+
     exit;
 }
 
@@ -35,7 +41,7 @@ use Watchfulli\XClonerCore\Xcloner_Deactivator;
 use Watchfulli\XClonerCore\Xcloner;
 
 if (!defined('XCLONER_PLUGIN_VERSION')) {
-	define('XCLONER_PLUGIN_VERSION', '4.8.9');
+	define('XCLONER_PLUGIN_VERSION', '4.9.0');
 }
 
 if (!defined("DS")) {
@@ -46,13 +52,8 @@ if (!defined("XCLONER_PLUGIN_DIR")) {
     define("XCLONER_PLUGIN_DIR", dirname(__FILE__));
 }
 
-$xcloner_cli = new Xcloner_cli($argv ?? []);
-if ($xcloner_cli->should_run()) {
-    try {
-        $xcloner_cli->run();
-    } catch (Exception $e) {
-      echo $e->getMessage() . "\n"; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped
-    }
+if (defined('WP_CLI') && WP_CLI) {
+    Xcloner_cli::register_command();
     return;
 }
 
@@ -74,7 +75,7 @@ if (version_compare(phpversion(), Xcloner_Activator::xcloner_minimum_version, '<
     ?>
     <div class="error notice">
         <p><?php /* translators: %1$s is a value, %2$s is a value */
-            echo sprintf(__('XCloner requires minimum PHP version %1$s in order to run correctly. We have detected your version as %2$s. Plugin is now deactivated.', 'xcloner-backup-and-restore'), Xcloner_Activator::xcloner_minimum_version, phpversion()) // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped, WordPress.WP.I18n.InterpolatedVariableText ?></p>    </div>
+            echo esc_html(sprintf(__('XCloner requires minimum PHP version %1$s in order to run correctly. We have detected your version as %2$s. Plugin is now deactivated.', 'xcloner-backup-and-restore'), Xcloner_Activator::xcloner_minimum_version, phpversion())); ?></p>    </div>
     <?php
     include_once(ABSPATH . 'wp-admin/includes/plugin.php');
 
@@ -121,7 +122,16 @@ function run_xcloner()
     require_once plugin_dir_path((__FILE__)) . 'admin/class-xcloner-admin.php';
 
     $xcloner = new Xcloner();
-    $xcloner->check_dependencies();
+    try {
+        $xcloner->check_dependencies();
+    } catch (Exception $e) {
+        add_action('admin_notices', static function () use ($e) {
+            if (current_user_can('manage_options')) {
+                echo '<div class="notice notice-error"><p>' . esc_html($e->getMessage()) . '</p></div>';
+            }
+        });
+        return;
+    }
 
     $xcloner->init();
     $xcloner->run();
@@ -130,5 +140,11 @@ function run_xcloner()
 try {
     run_xcloner();
 } catch (Exception $e) {
-    echo $e->getMessage(); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped
+    add_action('admin_notices', static function () {
+        if (current_user_can('manage_options')) {
+            echo '<div class="notice notice-error"><p>' .
+                esc_html(__('XCloner could not start. Check the plugin configuration and logs.', 'xcloner-backup-and-restore')) .
+                '</p></div>';
+        }
+    });
 }

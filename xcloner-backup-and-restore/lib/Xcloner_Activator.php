@@ -111,10 +111,10 @@ class Xcloner_Activator
             update_option('xcloner_directories_to_scan_per_request', 25);
         }
 
-        if (!get_option('xcloner_regex_exclude')) {
-            update_option('xcloner_regex_exclude', "(wp-content\/updraft|wp-content\/uploads\/wp_all_backup|wp-content\/ai1wm-backups|wp-content\/plugins\/akeebabackupwp\/app\/backups)(.*)\.(.*)$(?<!config|php|html|htaccess|htm)".PHP_EOL."(.*)\.(svn|git)(.*)$".PHP_EOL."wp-content\/cache(.*)$".PHP_EOL."(.*)error_log$".PHP_EOL."xcloner-[0-9a-zA-Z]{5}$");
+        if (get_option('xcloner_regex_exclude') === false && get_option('xcloner_regex_exclude_v2') === false) {
+            $patterns = "(wp-content\/updraft|wp-content\/uploads\/wp_all_backup|wp-content\/ai1wm-backups|wp-content\/plugins\/akeebabackupwp\/app\/backups)(.*)\.(.*)$(?<!config|php|html|htaccess|htm)\n(.*)\.(svn|git)(.*)$\nwp-content\/cache(.*)$\n(.*)error_log$\nxcloner-[0-9a-zA-Z]{5}$";
+            update_option('xcloner_regex_exclude_v2', array('patterns' => $patterns, 'confirmed' => '1'));
         }
 
     }
 }
-

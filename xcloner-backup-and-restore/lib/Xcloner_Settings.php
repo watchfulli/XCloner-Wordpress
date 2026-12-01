@@ -253,6 +253,17 @@ class Xcloner_Settings
         return get_option($option_name, $default);
     }
 
+    public function get_exclusion_settings()
+    {
+        $confirmed = $this->get_xcloner_option('xcloner_regex_exclude_v2');
+        if (is_array($confirmed) && is_string($confirmed['patterns'] ?? null)) {
+            return array($confirmed['patterns'], false);
+        }
+
+        $legacy = $this->get_xcloner_option('xcloner_regex_exclude', false);
+        return array((string) $legacy, $legacy !== false);
+    }
+
     /**
      * Get Server Unique Hash used to generate the unique backup name
      *
@@ -322,8 +333,8 @@ class Xcloner_Settings
 
         //REGISTERING THE 'GENERAL SECTION' FIELDS
         register_setting('xcloner_general_settings_group', 'xcloner_backup_compression_level', array(
-            $this->xcloner_sanitization,
-            "sanitize_input_as_int"
+            'type' => 'integer',
+            'sanitize_callback' => $this->xcloner_sanitization->integer_range('xcloner_backup_compression_level', 0, 9)
         ));
         add_settings_field(
             'xcloner_backup_compression_level',
@@ -340,8 +351,8 @@ class Xcloner_Settings
         );
 
         register_setting('xcloner_general_settings_group', 'xcloner_encryption_key', array(
-            $this->xcloner_sanitization,
-            "sanitize_input_as_string"
+            'type' => 'string',
+            'sanitize_callback' => array($this->xcloner_sanitization, 'sanitize_input_as_string')
         ));
         add_settings_field(
             'xcloner_encryption_key',
@@ -358,8 +369,8 @@ class Xcloner_Settings
         );
 
         register_setting('xcloner_general_settings_group', 'xcloner_enable_log', array(
-            $this->xcloner_sanitization,
-            "sanitize_input_as_int"
+            'type' => 'integer',
+            'sanitize_callback' => array($this->xcloner_sanitization, 'sanitize_checkbox')
         ));
         add_settings_field(
             'xcloner_enable_log',
@@ -375,8 +386,8 @@ class Xcloner_Settings
         );
 
         register_setting('xcloner_general_settings_group', 'xcloner_enable_pre_update_backup', array(
-            $this->xcloner_sanitization,
-            "sanitize_input_as_int"
+            'type' => 'integer',
+            'sanitize_callback' => array($this->xcloner_sanitization, 'sanitize_checkbox')
         ));
         add_settings_field(
             'xcloner_enable_pre_update_backup',
@@ -390,14 +401,14 @@ class Xcloner_Settings
             )
         );
 
-        register_setting('xcloner_general_settings_group', 'xcloner_regex_exclude', array(
-            $this->xcloner_sanitization,
-            "sanitize_input_as_raw"
+        register_setting('xcloner_general_settings_group', 'xcloner_regex_exclude_v2', array(
+            'type' => 'object',
+            'sanitize_callback' => array($this->xcloner_sanitization, 'sanitize_exclusion_settings')
         ));
         add_settings_field(
             'xcloner_regex_exclude',
             __('Regex Exclude Files', 'xcloner-backup-and-restore'),
-            array($this, 'do_form_textarea_field'),
+            array($this, 'do_exclusions_field'),
             'xcloner_settings_page',
             'xcloner_general_settings_group',
             array(
@@ -408,10 +419,20 @@ class Xcloner_Settings
             )
         );
 
+        if ($this->get_xcloner_option('xcloner_enable_pre_update_backup')) {
+            add_settings_field(
+                'xcloner_pre_update_coverage',
+                __('Pre-update backup coverage', 'xcloner-backup-and-restore'),
+                array($this->xcloner_container, 'show_pre_update_coverage'),
+                'xcloner_settings_page',
+                'xcloner_general_settings_group'
+            );
+        }
+
         //REGISTERING THE 'SYSTEM SECTION' FIELDS
         register_setting('xcloner_system_settings_group', 'xcloner_size_limit_per_request', array(
-            $this->xcloner_sanitization,
-            "sanitize_input_as_int"
+            'type' => 'integer',
+            'sanitize_callback' => $this->xcloner_sanitization->integer_range('xcloner_size_limit_per_request', 0, 1024)
         ));
         add_settings_field(
             'xcloner_size_limit_per_request',
@@ -428,8 +449,8 @@ class Xcloner_Settings
         );
 
         register_setting('xcloner_system_settings_group', 'xcloner_files_to_process_per_request', array(
-            $this->xcloner_sanitization,
-            "sanitize_input_as_int"
+            'type' => 'integer',
+            'sanitize_callback' => $this->xcloner_sanitization->integer_range('xcloner_files_to_process_per_request', 0, 1000)
         ));
         add_settings_field(
             'xcloner_files_to_process_per_request',
@@ -446,8 +467,8 @@ class Xcloner_Settings
         );
 
         register_setting('xcloner_system_settings_group', 'xcloner_directories_to_scan_per_request', array(
-            $this->xcloner_sanitization,
-            "sanitize_input_as_int"
+            'type' => 'integer',
+            'sanitize_callback' => $this->xcloner_sanitization->integer_range('xcloner_directories_to_scan_per_request', 0, 1000)
         ));
         add_settings_field(
             'xcloner_directories_to_scan_per_request',
@@ -464,8 +485,8 @@ class Xcloner_Settings
         );
 
         register_setting('xcloner_system_settings_group', 'xcloner_database_records_per_request', array(
-            $this->xcloner_sanitization,
-            "sanitize_input_as_int"
+            'type' => 'integer',
+            'sanitize_callback' => $this->xcloner_sanitization->integer_range('xcloner_database_records_per_request', 0, 100000)
         ));
         add_settings_field(
             'xcloner_database_records_per_request',
@@ -494,8 +515,8 @@ class Xcloner_Settings
         );*/
 
         register_setting('xcloner_system_settings_group', 'xcloner_exclude_files_larger_than_mb', array(
-            $this->xcloner_sanitization,
-            "sanitize_input_as_int"
+            'type' => 'integer',
+            'sanitize_callback' => $this->xcloner_sanitization->integer_range('xcloner_exclude_files_larger_than_mb', 0, 1000)
         ));
         add_settings_field(
             'xcloner_exclude_files_larger_than_mb',
@@ -510,8 +531,8 @@ class Xcloner_Settings
         );
 
         register_setting('xcloner_system_settings_group', 'xcloner_split_backup_limit', array(
-            $this->xcloner_sanitization,
-            "sanitize_input_as_int"
+            'type' => 'integer',
+            'sanitize_callback' => $this->xcloner_sanitization->integer_range('xcloner_split_backup_limit', 0, 10000)
         ));
         add_settings_field(
             'xcloner_split_backup_limit',
@@ -750,32 +771,41 @@ class Xcloner_Settings
     }
 
     // textarea field content cb
-    public function do_form_textarea_field($params)
+    public function do_exclusions_field($params)
     {
-        if (!isset($params['3'])) {
-            $params[3] = 0;
-        }
-        if (!isset($params['2'])) {
-            $params[2] = 0;
-        }
-
-        list($fieldname, $label, $value, $disabled) = $params;
-
-        if (!$value) {
-            $value = $this->get_xcloner_option($fieldname);
-        }
+        list($fieldname, $label) = $params;
+        list($value, $legacy) = $this->get_exclusion_settings();
         // output the field?>
         <div class="row">
             <div class="input-field col s10 m10 l8">
-                <textarea class="validate" <?php echo ($disabled) ? "disabled" : "" ?> name="<?php echo esc_attr($fieldname) ?>" // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped
-                          id="<?php echo esc_attr($fieldname) ?>" type="text" class="validate"
-                          value=""><?php echo isset($value) ? esc_attr($value) : ''; ?></textarea>
+                <textarea class="validate" name="xcloner_regex_exclude_v2[patterns]" id="<?php echo esc_attr($fieldname) ?>">
+<?php echo esc_textarea($value); ?></textarea>
             </div>
             <div class="col s2 m2 ">
                 <a class="btn-floating tooltipped btn-small" data-position="center" data-html="true" data-delay="50"
                    data-tooltip="<?php echo esc_attr($label) ?>" data-tooltip-id=""><i class="material-icons">help_outline</i></a>
             </div>
             <div class="col s12">
+                <?php if ($legacy) : ?>
+                    <p><?php echo esc_html__('Your saved exclusions still use the previous behavior. Changes to this list are ignored unless you confirm them below.', 'xcloner-backup-and-restore'); ?></p>
+                    <?php if (Xcloner_Sanitization::exclusion_lines($value, true) !== Xcloner_Sanitization::exclusion_patterns($value)) : ?>
+                        <p><?php echo esc_html__('Review the whole list before confirming. Blank lines or different line endings can change which rules are applied and which files are backed up.', 'xcloner-backup-and-restore'); ?></p>
+                    <?php endif; ?>
+                    <?php $affected_lines = Xcloner_Sanitization::exclusion_lines_after_first_empty($value); ?>
+                    <?php if ($affected_lines) : ?>
+                        <p><?php echo esc_html(sprintf(
+                            /* translators: %s is a comma-separated list of line numbers. */
+                            __('Rules on these lines can become active after confirmation: %s.', 'xcloner-backup-and-restore'),
+                            implode(', ', $affected_lines)
+                        )); ?></p>
+                    <?php endif; ?>
+                    <p>
+                        <label>
+                            <input type="checkbox" name="xcloner_regex_exclude_v2[confirmed]" value="1">
+                            <span><?php echo esc_html__('Apply the reviewed exclusion list using the new rules', 'xcloner-backup-and-restore'); ?></span>
+                        </label>
+                    </p>
+                <?php endif; ?>
                 <ul class="xcloner_regex_exclude_limit">
                     <li>Exclude all except .php file: <span
                                 class="regex_pattern"><?php echo esc_html('(.*)\.(.+)$(?<!(php))') ?></span></li>

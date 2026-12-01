@@ -65,11 +65,6 @@ class Xcloner_Restore
         $this->filesystem = new Filesystem($this->adapter, new Config([
             'disable_asserts' => true,
         ]));
-
-        if (isset($_POST['API_ID'])) {
-            $request_id = $this->xcloner_sanitization->sanitize_input_as_string($_POST['API_ID']);
-            $this->logger->info("Processing ajax request ID " . $request_id);
-        }
     }
 
     /**
@@ -129,19 +124,29 @@ class Xcloner_Restore
     {
         register_shutdown_function(array($this, 'exception_handler'));
 
-        $method = $action . "_action";
-
-        if (!method_exists($this, $method) && !method_exists($this->xcloner_container->get_xcloner_api(), $action)) {
-            throw new Exception($method . " does not exists"); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped
+        $restore_actions = array(
+            'write_file',
+            'restore_mysql_backup',
+            'restore_finish',
+            'list_mysqldump_backups',
+            'list_backup_archives',
+            'get_current_directory',
+            'restore_backup_to_path',
+        );
+        if (in_array($action, $restore_actions, true)) {
+            $this->logger->debug(sprintf('Starting action %s', $action));
+            return $this->{$action . '_action'}();
         }
 
-        $this->logger->debug(sprintf('Starting action %s', $method));
-
-        if (method_exists($this, $method)) {
-            return call_user_func(array($this, $method));
+        $api = $this->xcloner_container->get_xcloner_api();
+        if ($action === 'restore_upload_backup') {
+            return $api->restore_upload_backup();
+        }
+        if ($action === 'list_backup_files') {
+            return $api->list_backup_files();
         }
 
-        return call_user_func(array($this->xcloner_container->get_xcloner_api(), $action));
+        wp_die(esc_html__('Invalid restore action.', 'xcloner-backup-and-restore'), '', array('response' => 400));
     }
 
     /**

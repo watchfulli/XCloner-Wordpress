@@ -81,14 +81,6 @@ class Xcloner_Api
         $this->xcloner_remote_storage = $xcloner_container->get_xcloner_remote_storage();
 
         $this->xcloner_database->show_errors = false;
-
-        if (isset($_POST['API_ID'])) {
-            $this->logger->info("Processing ajax request ID " . substr(
-                    $this->xcloner_sanitization->sanitize_input_as_string($_POST['API_ID']),
-                    0,
-                    15
-                ));
-        }
     }
 
     /**
@@ -727,6 +719,26 @@ class Xcloner_Api
         $this->send_response($data);
     }
 
+    private function read_backup_identifier($value)
+    {
+        $name = $this->xcloner_sanitization->backup_identifier($value);
+        if ($name === null) {
+            wp_die(esc_html__('Invalid backup name.', 'xcloner-backup-and-restore'), '', array('response' => 400));
+        }
+        return $name;
+    }
+
+    private function read_backup_storage($value, $allow_local)
+    {
+        if ($allow_local && ($value === '' || $value === 'local')) {
+            return $value;
+        }
+        if (!is_string($value) || !isset($this->xcloner_remote_storage->get_available_storages()[$value])) {
+            wp_die(esc_html__('Invalid backup storage.', 'xcloner-backup-and-restore'), '', array('response' => 400));
+        }
+        return $value;
+    }
+
     /**
      * @throws FileNotFoundException
      * @throws Exception
@@ -737,8 +749,8 @@ class Xcloner_Api
 
         $this->xcloner_container->check_access();
 
-        $backup_name = $this->xcloner_sanitization->sanitize_input_as_string($_POST['name']);
-        $storage_selection = $this->xcloner_sanitization->sanitize_input_as_string($_POST['storage_selection']);
+        $backup_name = $this->read_backup_identifier(wp_unslash($_POST['name'] ?? null));
+        $storage_selection = $this->read_backup_storage(wp_unslash($_POST['storage_selection'] ?? ''), true);
 
         $data['finished'] = $this->xcloner_file_system->delete_backup_by_name($backup_name, $storage_selection);
 
@@ -1021,7 +1033,7 @@ class Xcloner_Api
         $backup_parts = array();
         $return = array();
 
-        $source_backup_file = $this->xcloner_sanitization->sanitize_input_as_string($_POST['file']);
+        $source_backup_file = $this->read_backup_identifier(wp_unslash($_POST['file'] ?? null));
 
         $start = $this->xcloner_sanitization->sanitize_input_as_int($_POST['start']);
         $return['part'] = $this->xcloner_sanitization->sanitize_input_as_int($_POST['part']);
@@ -1093,8 +1105,8 @@ class Xcloner_Api
     {
         $this->xcloner_container->check_access();
 
-        $backup_file = $this->xcloner_sanitization->sanitize_input_as_string($_POST['file']);
-        $storage_type = $this->xcloner_sanitization->sanitize_input_as_string($_POST['storage_type']);
+        $backup_file = $this->read_backup_identifier(wp_unslash($_POST['file'] ?? null));
+        $storage_type = $this->read_backup_storage(wp_unslash($_POST['storage_type'] ?? null), false);
 
         $xcloner_remote_storage = $this->xcloner_container->get_xcloner_remote_storage();
 
@@ -1186,32 +1198,32 @@ class Xcloner_Api
     {
         $this->xcloner_container->check_access();
 
-        $backup_name = $this->xcloner_sanitization->sanitize_input_as_string($_GET['name']);
-        $storage_selection = $this->xcloner_sanitization->sanitize_input_as_string($_GET['storage_selection']);
+        $backup_name = $this->read_backup_identifier(wp_unslash($_GET['name'] ?? null));
+        $storage_selection = $this->read_backup_storage(wp_unslash($_GET['storage_selection'] ?? ''), true);
 
-        if (!$this->xcloner_file_system->get_storage_filesystem($storage_selection)->has($backup_name)) {
-            die();
+        $filesystem = $this->xcloner_file_system->get_storage_filesystem($storage_selection);
+        if (!$filesystem || !$filesystem->has($backup_name)) {
+            wp_die(esc_html__('Backup not found.', 'xcloner-backup-and-restore'), '', array('response' => 404));
         }
 
-        $metadata = $this->xcloner_file_system->get_storage_filesystem($storage_selection)->getMetadata($backup_name);
-        $read_stream = $this->xcloner_file_system->get_storage_filesystem($storage_selection)->readStream($backup_name);
-
-        $backup_name_export = $backup_name;
-
-        if ($metadata['name']) {
-            $backup_name_export = $metadata['name'];
-        } elseif ($metadata['path']) {
-            $backup_name_export = $metadata['path'];
+        $metadata = $filesystem->getMetadata($backup_name);
+        $read_stream = $filesystem->readStream($backup_name);
+        if (!is_resource($read_stream)) {
+            wp_die(esc_html__('Unable to open the backup.', 'xcloner-backup-and-restore'), '', array('response' => 500));
         }
+
+        $backup_name_export = $this->xcloner_sanitization->backup_identifier($metadata['name'] ?? $metadata['path'] ?? null) ?? $backup_name;
 
         header('Pragma: public');
         header('Expires: 0');
         header('Cache-Control: must-revalidate, post-check=0, pre-check=0');
         header('Cache-Control: private', false);
         header('Content-Transfer-Encoding: binary');
-        header('Content-Disposition: attachment; filename="' . $backup_name_export . '";');
+        header("Content-Disposition: attachment; filename*=UTF-8''" . rawurlencode($backup_name_export));
         header('Content-Type: application/octet-stream');
-        header('Content-Length: ' . $metadata['size']);
+        if (isset($metadata['size']) && is_numeric($metadata['size'])) {
+            header('Content-Length: ' . (int) $metadata['size']);
+        }
 
         $chunkSize = 1024 * 1024;
         while (!feof($read_stream)) {
@@ -1238,7 +1250,7 @@ class Xcloner_Api
         $return['uploaded_size'] = 0;
         $is_multipart = 0;
 
-        $file = $this->xcloner_sanitization->sanitize_input_as_string($_POST['file']);
+        $file = $this->read_backup_identifier(wp_unslash($_POST['file'] ?? null));
         $hash = $this->xcloner_sanitization->sanitize_input_as_string($_POST['hash']);
 
         if (isset($_POST['part'])) {

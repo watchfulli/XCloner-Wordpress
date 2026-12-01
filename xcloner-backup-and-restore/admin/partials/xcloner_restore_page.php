@@ -97,8 +97,8 @@ $page = $xcloner_sanitization->sanitize_input_as_string($_GET['page']);
                             </option>
                             <?php if (is_array($backup_list)): ?>
                                 <?php foreach ($backup_list as $file): ?>
-                                    <option value="<?php echo $file['basename'] // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped ?>">
-                                        <?php echo $file['basename'] // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped ?> (<?php echo $file['size'] // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped ?>)
+                                    <option value="<?php echo esc_attr($file['basename']); ?>">
+                                        <?php echo esc_html($file['basename']); ?> (<?php echo esc_html($file['size']); ?>)
                                     </option>
                                 <?php endforeach ?>
                             <?php endif ?>

@@ -52,7 +52,6 @@ use MicrosoftAzure\Storage\Blob\BlobRestProxy;
 use Aws\S3\S3Client;
 use League\Flysystem\AwsS3v3\AwsS3Adapter;
 
-use Mhetreramesh\Flysystem\BackblazeAdapter;
 use BackblazeB2\Client as B2Client;
 
 use Microsoft\Graph\Graph;
@@ -67,8 +66,8 @@ class Xcloner_Remote_Storage
 {
     const DEFAULT_GDRIVE_APP_NAME = "XCloner Backup and Restore";
     const DEFAULT_GDRIVE_REDIRECT_URL_WATCHFUL = "https://oauth.xcloner.com/google-drive/";
+    // phpcs:ignore PluginCheck.CodeAnalysis.Offloading.OffloadedContent -- Public OAuth client identifier, not a URL or a loaded resource.
     const DEFAULT_GDRIVE_CLIENT_ID = "899538417626-5v4t611i8m99315nrslhu061cm1va0e6.apps.googleusercontent.com";
-    const DEFAULT_GDRIVE_CLIENT_ID_V2 = "797860151656-8l7of8pkrt87q27q7g3ef0re750ls3er.apps.googleusercontent.com";
 
     private $storage_fields = array(
         "option_prefix" => "xcloner_",
@@ -680,12 +679,13 @@ class Xcloner_Remote_Storage
 
         $client = new B2Client(
             $this->xcloner_settings->get_xcloner_option("xcloner_backblaze_account_id"),
-            $this->xcloner_settings->get_xcloner_option("xcloner_backblaze_application_key")
+            $this->xcloner_settings->get_xcloner_option("xcloner_backblaze_application_key"),
+            array('client' => new Xcloner_Backblaze_Http_Client())
         );
 
         $bucket_id = $this->xcloner_settings->get_xcloner_option("xcloner_backblaze_bucket_id");
 
-        $adapter = new BackblazeAdapter(
+        $adapter = new Xcloner_Backblaze_Adapter(
             $client,
             $this->xcloner_settings->get_xcloner_option("xcloner_backblaze_bucket_name"),
             empty($bucket_id) ? null : $bucket_id,

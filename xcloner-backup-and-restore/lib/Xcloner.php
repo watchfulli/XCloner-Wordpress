@@ -147,7 +147,8 @@ class Xcloner
             throw new Exception("wp_verify_nonce function not found");
         }
 
-        if (!isset($_REQUEST['_wpnonce']) || !wp_verify_nonce($_REQUEST['_wpnonce'], 'xcloner-api-nonce')) {
+        $nonce = $_POST['_wpnonce'] ?? $_GET['_wpnonce'] ?? null;
+        if (!is_string($nonce) || !wp_verify_nonce(sanitize_text_field(wp_unslash($nonce)), 'xcloner-api-nonce')) {
             throw new Exception("Invalid nonce, please try again by refreshing the page!");
         }
 
@@ -310,18 +311,18 @@ class Xcloner
                 $message = sprintf(
                     /* translators: %1$s is a value */
                     __('Unable to create the Backup Storage Location Folder %1$s. Check the path and permissions. The configured storage location has not been changed.', 'xcloner-backup-and-restore'),
-                    esc_html($backup_storage_path)
+                    $backup_storage_path
                 );
-                throw new Exception($message);
+                throw new Exception($message); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- Escaped in the admin notice at the point of output.
             }
         }
         if (!is_writable($backup_storage_path)) { // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_is_writable
             $message = sprintf(
                 /* translators: %1$s is a value */
                 __('Unable to write to the Backup Storage Location Folder %1$s. Check the path and permissions. The configured storage location has not been changed.', 'xcloner-backup-and-restore'),
-                esc_html($backup_storage_path)
+                $backup_storage_path
             );
-            throw new Exception($message);
+            throw new Exception($message); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- Escaped in the admin notice at the point of output.
         }
 
         // Only initialize an empty configuration; never replace a configured path.
@@ -380,6 +381,7 @@ class Xcloner
     {
         $this->xcloner_loader->add_action('admin_enqueue_scripts', [$this->xcloner_admin, 'enqueue_styles']);
         $this->xcloner_loader->add_action('admin_enqueue_scripts', [$this->xcloner_admin, 'enqueue_scripts']);
+        $this->xcloner_loader->add_action('admin_notices', [$this, 'show_skipped_pre_update_backups']);
 
         $this->xcloner_loader->add_action('backup_archive_finished', [$this, 'do_action_after_backup_finished'], 10, 2);
 
@@ -457,67 +459,34 @@ class Xcloner
         }
 
         $exclude_files = array();
-        $regex = "";
-        $data = "";
-
-        $this->get_xcloner_logger()->info(sprintf("Doing automatic backup before %s upgrade, pre_auto_update hook.", $type));
-
-        $content_dir = str_replace(ABSPATH, "", WP_CONTENT_DIR);
-        $plugins_dir = str_replace(ABSPATH, "", WP_PLUGIN_DIR);
-        $langs_dir = $content_dir . DS . "languages";
-        $themes_dir = $content_dir . DS . "themes";
+        $logger = $this->get_xcloner_logger();
+        $logger->info(sprintf("Doing automatic backup before %s upgrade, pre_auto_update hook.", $type));
 
         switch ($type) {
             case 'core':
-                $exclude_files = array(
-                    "^(?!(wp-admin|wp-includes|(?!.*\/.*.php)))(.*)$",
-                );
+                $exclude_files = array("^(?!(wp-admin|wp-includes|(?!.*\\/.*.php)))(.*)$");
                 break;
             case 'plugin':
-
-                $dir_array = explode(DS, $plugins_dir);
-
-                foreach ($dir_array as $dir) {
-                    $data .= "\/" . $dir;
-                    $regex .= $data . "$|";
-                }
-
-                $regex .= "\/" . implode("\/", $dir_array);
-
-                $exclude_files = array(
-                    "^(?!(" . $regex . "))(.*)$",
-                );
+                $target = WP_PLUGIN_DIR;
                 break;
             case 'theme':
-
-                $dir_array = explode(DS, $themes_dir);
-
-                foreach ($dir_array as $dir) {
-                    $data .= "\/" . $dir;
-                    $regex .= $data . "$|";
-                }
-
-                $regex .= "\/" . implode("\/", $dir_array);
-
-                $exclude_files = array(
-                    "^(?!(" . $regex . "))(.*)$",
-                );
+                $target = get_theme_root($item->theme ?? '');
                 break;
             case 'translation':
-
-                $dir_array = explode(DS, $langs_dir);
-
-                foreach ($dir_array as $dir) {
-                    $data .= "\/" . $dir;
-                    $regex .= $data . "$|";
-                }
-
-                $regex .= "\/" . implode("\/", $dir_array);
-
-                $exclude_files = array(
-                    "^(?!(" . $regex . "))(.*)$",
-                );
+                $target = WP_LANG_DIR;
                 break;
+        }
+
+        $filter = '';
+        if (isset($target)) {
+            $filter = $this->check_pre_update_coverage($target, $reason);
+            if ($filter === null) {
+                $logger->error(sprintf('Skipping %s pre-update backup for %s: %s', $type, $target, $reason));
+                $skips = get_option('xcloner_pre_update_backup_skips', array());
+                $skips[$type] = array('path' => $target, 'reason' => $reason, 'time' => time());
+                update_option('xcloner_pre_update_backup_skips', $skips, false);
+                return;
+            }
         }
 
         $schedule = array();
@@ -532,11 +501,140 @@ class Xcloner
         $schedule['backup_params']->email_notification = get_option('admin_email');
         $schedule['backup_params']->backup_name = "backup_pre_auto_update_" . $type . "_[domain]-[time]-sql";
 
+        $this->xcloner_filesystem->set_pre_update_filter($filter);
         try {
             $this->xcloner_scheduler->xcloner_scheduler_callback(0, $schedule);
         } catch (Exception $e) {
             $this->get_xcloner_logger()->error($e->getMessage());
+        } finally {
+            $this->xcloner_filesystem->set_pre_update_filter('');
         }
+    }
+
+    private function check_pre_update_coverage($target, &$reason)
+    {
+        $root = $this->get_xcloner_settings()->get_xcloner_start_path();
+        $filter = self::pre_update_directory_filter($root, $target, $reason);
+
+        if ($filter !== null && $this->xcloner_filesystem->is_pre_update_directory_excluded($root, $target)) {
+            $reason = 'excluded';
+            return null;
+        }
+
+        return $filter;
+    }
+
+    private function pre_update_labels()
+    {
+        return array(
+            'plugin' => __('Plugins', 'xcloner-backup-and-restore'),
+            'theme' => __('Themes', 'xcloner-backup-and-restore'),
+            'translation' => __('Translations', 'xcloner-backup-and-restore'),
+        );
+    }
+
+    private function pre_update_coverage_reason($reason)
+    {
+        switch ($reason) {
+            case 'outside':
+                return __('The directory is outside the Backup Start Path.', 'xcloner-backup-and-restore');
+            case 'excluded':
+                return __('A backup exclusion rule matches this directory or one of its parent directories.', 'xcloner-backup-and-restore');
+            default:
+                return __('The directory or Backup Start Path is missing or unreadable.', 'xcloner-backup-and-restore');
+        }
+    }
+
+    public function show_pre_update_coverage()
+    {
+        $theme_dirs = array();
+        foreach (array_keys(wp_get_themes()) as $stylesheet) {
+            $theme_dirs[] = get_theme_root($stylesheet);
+        }
+        $directories = array(
+            'plugin' => array(WP_PLUGIN_DIR),
+            'theme' => $theme_dirs ? array_unique($theme_dirs) : array(get_theme_root()),
+            'translation' => array(WP_LANG_DIR),
+        );
+        $labels = $this->pre_update_labels();
+
+        echo '<ul>';
+        foreach ($directories as $type => $paths) {
+            foreach ($paths as $path) {
+                $filter = $this->check_pre_update_coverage($path, $reason);
+                printf('<li><strong>%s:</strong> <code>%s</code> — %s</li>',
+                    esc_html($labels[$type]),
+                    esc_html($path),
+                    esc_html($filter === null ? $this->pre_update_coverage_reason($reason) : __('Directory is eligible for backup. Individual files may still be excluded.', 'xcloner-backup-and-restore'))
+                );
+            }
+        }
+        echo '</ul>';
+    }
+
+    public function show_skipped_pre_update_backups()
+    {
+        if (!current_user_can('manage_options')) {
+            return;
+        }
+
+        $skips = get_option('xcloner_pre_update_backup_skips', array());
+        if (!$skips) {
+            return;
+        }
+
+        foreach ($this->pre_update_labels() as $type => $label) {
+            $skip = $skips[$type] ?? null;
+            if (!$skip || $skip['time'] < time() - WEEK_IN_SECONDS) {
+                continue;
+            }
+
+            printf('<div class="notice notice-warning"><p>%s</p></div>', esc_html(sprintf(
+                /* translators: 1: update type, 2: local date and time, 3: directory path, 4: reason the backup was skipped. */
+                __('XCloner skipped a pre-update backup (%1$s) on %2$s for %3$s. %4$s The backup did not block the automatic update.', 'xcloner-backup-and-restore'),
+                $label,
+                get_date_from_gmt(gmdate('Y-m-d H:i:s', $skip['time'])),
+                $skip['path'],
+                $this->pre_update_coverage_reason($skip['reason'])
+            )));
+        }
+    }
+
+    /**
+     * Return a filter that retains the target directory, its contents and its ancestors.
+     * An empty filter means the target is the backup root; null means it is unavailable.
+     */
+    public static function pre_update_directory_filter($backup_root, $target, &$reason = null)
+    {
+        $reason = null;
+        $root = realpath($backup_root);
+        $directory = realpath($target);
+        if ($root === false || $directory === false || !is_dir($root) || !is_dir($directory) ||
+            !is_readable($root) || !is_readable($directory)) {
+            $reason = 'unavailable';
+            return null;
+        }
+
+        $root = rtrim($root, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR;
+        $directory = rtrim($directory, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR;
+        if ($root === $directory) {
+            return '';
+        }
+        if (strpos($directory, $root) !== 0) {
+            $reason = 'outside';
+            return null;
+        }
+
+        $relative = trim(substr($directory, strlen($root)), DIRECTORY_SEPARATOR);
+        $branches = array('\/\z');
+        $prefix = '';
+        foreach (explode(DIRECTORY_SEPARATOR, $relative) as $segment) {
+            $prefix .= '\/' . preg_quote($segment, '/');
+            $branches[] = $prefix . '\z';
+        }
+        $branches[] = $prefix . '\/';
+
+        return '^(?!(?:' . implode('|', $branches) . ')).*$';
     }
 
     public function exception_handler()
@@ -602,11 +700,49 @@ class Xcloner
         $this->xcloner_loader->add_action('wp_ajax_backup_decryption', [$this->xcloner_api, 'backup_decryption']);
         $this->xcloner_loader->add_action('wp_ajax_get_manage_backups_list', [$this->xcloner_api, 'get_manage_backups_list']);
         $this->xcloner_loader->add_action('admin_notices', [$this, 'xcloner_error_admin_notices']);
+        $this->xcloner_loader->add_action('admin_post_xcloner_onedrive_authorize', [$this, 'onedrive_authorize']);
         $this->xcloner_loader->add_action('admin_init', [$this, 'onedrive_auth_token']);
     }
 
+    public function onedrive_authorize()
+    {
+        if (!current_user_can('manage_options')) {
+            wp_die(esc_html__('Access denied.', 'xcloner-backup-and-restore'), '', array('response' => 403));
+        }
+        check_admin_referer('xcloner_onedrive_authorize');
+
+        $client_id = get_option('xcloner_onedrive_client_id');
+        if (!get_option('xcloner_onedrive_enable') || !$client_id || !get_option('xcloner_onedrive_client_secret')) {
+            wp_die(esc_html__('Enable OneDrive and save your settings before authorizing.', 'xcloner-backup-and-restore'));
+        }
+
+        $state = bin2hex(random_bytes(32));
+        $state_key = $this->onedrive_state_key($state);
+        if ($state_key === null || !set_transient($state_key, $client_id, 10 * MINUTE_IN_SECONDS)) {
+            wp_die(esc_html__('Could not start OneDrive authorization. Please try again.', 'xcloner-backup-and-restore'));
+        }
+
+        $url = 'https://login.microsoftonline.com/common/oauth2/v2.0/authorize?' . http_build_query(array(
+            'client_id' => $client_id,
+            'scope' => 'offline_access files.readwrite.all files.read files.read.all files.readwrite',
+            'response_type' => 'code',
+            'redirect_uri' => get_admin_url(),
+            'state' => $state,
+        ), '', '&', PHP_QUERY_RFC3986);
+
+        // phpcs:ignore WordPress.Security.SafeRedirect.wp_redirect -- The Microsoft endpoint is fixed; only query values vary.
+        wp_redirect($url);
+        exit;
+    }
+
+    private function onedrive_state_key($state)
+    {
+        $session = wp_get_session_token();
+        return $session === '' ? null : 'xcloner_onedrive_' . hash_hmac('sha256', $state, $session);
+    }
+
     /**
-     * OneDrive get Access Token from code
+     * Exchange a verified OneDrive authorization code or refresh an existing token.
      *
      * @throws Exception
      */
@@ -620,60 +756,62 @@ class Xcloner
             return;
         }
 
-        $onedrive_expire_in = get_option('xcloner_onedrive_expires_in');
-        $onedrive_refresh_token = get_option('xcloner_onedrive_refresh_token');
+        $client_id = get_option('xcloner_onedrive_client_id');
+        $parameters = array(
+            'client_id' => $client_id,
+            'client_secret' => get_option('xcloner_onedrive_client_secret'),
+            'redirect_uri' => get_admin_url(),
+        );
 
-        $is_refresh = false;
-
-        if ($onedrive_refresh_token && time() > $onedrive_expire_in) {
-            $parameters = array(
-                'client_id' => get_option("xcloner_onedrive_client_id"),
-                'client_secret' => get_option("xcloner_onedrive_client_secret"),
-                'redirect_uri' => get_admin_url(),
-                'refresh_token' => $onedrive_refresh_token,
-                'grant_type' => 'refresh_token'
-            );
-
-            $is_refresh = true;
-        }
-
-        $code = isset($_REQUEST['code']) ? $this->xcloner_sanitization->sanitize_input_as_string($_REQUEST['code']) : null;
-
-        if ($code !== null) {
-            $parameters = array(
-                'client_id' => get_option("xcloner_onedrive_client_id"),
-                'client_secret' => get_option("xcloner_onedrive_client_secret"),
-                'redirect_uri' => get_admin_url(),
-                'code' => $code,
-                'grant_type' => 'authorization_code'
-            );
-        }
-
-        if (isset($parameters) && $parameters) {
-            $response = wp_remote_post("https://login.microsoftonline.com/common/oauth2/v2.0/token", array('body' => $parameters));
-
-            if (is_wp_error($response)) {
-                $this->trigger_message(__('There was a communication error with the OneDrive API details.', 'xcloner-backup-and-restore'));
-                $this->trigger_message($response->get_error_message());
-            } else {
-                $response = (json_decode($response['body'], true));
-
-                if ($response['access_token'] && $response['refresh_token']) {
-                    update_option('xcloner_onedrive_access_token', $response['access_token']);
-                    update_option('xcloner_onedrive_refresh_token', $response['refresh_token']);
-                    update_option('xcloner_onedrive_expires_in', time() + $response['expires_in']);
-
-                    if (!$is_refresh) {
-                        $this->trigger_message(
-                            /* translators: %1$s is a value */
-                            sprintf(__('OneDrive successfully authenticated, please click <a href="%1$s">here</a> to continue', 'xcloner-backup-and-restore'), get_admin_url() . "admin.php?page=xcloner_remote_storage_page#onedrive"),
-                            'success'
-                        );
-                    }
-                } else {
-                    $this->trigger_message(__('There was a communication error with the OneDrive API details.', 'xcloner-backup-and-restore'));
-                }
+        // The registered redirect URI is the admin home. Do not treat other admin pages as callbacks.
+        global $pagenow;
+        $is_callback = $pagenow === 'index.php' && (isset($_GET['code']) || isset($_GET['state']));
+        if ($is_callback) {
+            // phpcs:ignore WordPress.Security.NonceVerification.Recommended, WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- Validate the exact OAuth state against the current session below.
+            $state = isset($_GET['state']) && is_string($_GET['state']) ? wp_unslash($_GET['state']) : '';
+            $state_key = preg_match('/\A[0-9a-f]{64}\z/', $state) ? $this->onedrive_state_key($state) : null;
+            if ($state_key === null || !$client_id || get_transient($state_key) !== $client_id || !delete_transient($state_key)) {
+                return;
             }
+
+            // phpcs:ignore WordPress.Security.NonceVerification.Recommended, WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- OAuth state has been verified; validate the opaque code without changing it.
+            $code = isset($_GET['code']) && is_string($_GET['code']) ? wp_unslash($_GET['code']) : '';
+            if ($code === '' || strlen($code) > 8192 || preg_match('/[\x00-\x20\x7f]/', $code)) {
+                return;
+            }
+            $parameters['code'] = $code;
+            $parameters['grant_type'] = 'authorization_code';
+        } else {
+            $refresh_token = get_option('xcloner_onedrive_refresh_token');
+            if (!$refresh_token || time() <= get_option('xcloner_onedrive_expires_in')) {
+                return;
+            }
+            $parameters['refresh_token'] = $refresh_token;
+            $parameters['grant_type'] = 'refresh_token';
+        }
+
+        $response = wp_remote_post('https://login.microsoftonline.com/common/oauth2/v2.0/token', array('body' => $parameters));
+        $tokens = json_decode(wp_remote_retrieve_body($response), true);
+        if (wp_remote_retrieve_response_code($response) !== 200
+            || !isset($tokens['access_token'], $tokens['refresh_token'], $tokens['expires_in'])
+            || !is_string($tokens['access_token']) || $tokens['access_token'] === ''
+            || !is_string($tokens['refresh_token']) || $tokens['refresh_token'] === ''
+            || !is_numeric($tokens['expires_in']) || (int) $tokens['expires_in'] <= 0) {
+            $this->trigger_message(__('There was a communication error with the OneDrive API details.', 'xcloner-backup-and-restore'));
+            return;
+        }
+
+        update_option('xcloner_onedrive_access_token', $tokens['access_token']);
+        update_option('xcloner_onedrive_refresh_token', $tokens['refresh_token']);
+        update_option('xcloner_onedrive_expires_in', time() + (int) $tokens['expires_in']);
+
+        if ($is_callback) {
+            $this->trigger_message(
+                /* translators: %s: URL of the OneDrive settings. */
+                __('OneDrive successfully authenticated, please click <a href="%s">here</a> to continue', 'xcloner-backup-and-restore'),
+                'success',
+                esc_url(admin_url('admin.php?page=xcloner_remote_storage_page#onedrive'))
+            );
         }
     }
 
@@ -869,8 +1007,11 @@ class Xcloner
     {
         $this->check_access();
 
-        $action = $this->xcloner_sanitization->sanitize_input_as_string($_POST['xcloner_action']);
-        if (empty($action)) {
+        $action = wp_unslash($_POST['xcloner_action'] ?? '');
+        if (!is_string($action)) {
+            wp_die(esc_html__('Invalid restore action.', 'xcloner-backup-and-restore'), '', array('response' => 400));
+        }
+        if ($action === '') {
             return $this->xcloner_restore->init();
         }
 

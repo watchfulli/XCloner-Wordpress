@@ -44,6 +44,7 @@ class Xcloner_Filesystem
 {
     private $excluded_files = "";
     private $additional_regex_patterns = array();
+    private $pre_update_filter = '';
     private $excluded_files_by_default = array("administrator/backups", "wp-content/backups");
     private $included_files_handler = "backup_files.csv";
     private $temp_dir_handler = ".dir";
@@ -894,6 +895,10 @@ class Xcloner_Filesystem
     {
         $this->logger->debug(sprintf(("Checking if %s is excluded"), $file['path']));
 
+        if ($this->pre_update_filter !== '' && preg_match('/' . $this->pre_update_filter . '/s', '/' . ltrim($file['path'], '/'))) {
+            return $this->pre_update_filter;
+        }
+
         if ($xcloner_exclude_files_larger_than_mb = $this->xcloner_settings->get_xcloner_option('xcloner_exclude_files_larger_than_mb')) {
             if (isset($file['size']) && $file['size'] > $this->calc_to_bytes($xcloner_exclude_files_larger_than_mb)) {
                 return "> " . $xcloner_exclude_files_larger_than_mb . "MB";
@@ -964,13 +969,14 @@ class Xcloner_Filesystem
     * exclude the backup folders
     * PATTERN: (^|^\/)(wp-content\/backups|administrator\/backups)(.*)$";
     */
-    private function is_excluded_regex($file)
+    private function is_excluded_regex($file, $include_additional = true)
     {
         //$this->logger->debug(sprintf(("Checking if %s is excluded"), $file['path']));
 
-        $regex_patterns = explode(PHP_EOL, $this->xcloner_settings->get_xcloner_option('xcloner_regex_exclude'));
+        list($value, $legacy) = $this->xcloner_settings->get_exclusion_settings();
+        $regex_patterns = $legacy ? Xcloner_Sanitization::exclusion_lines($value, true) : Xcloner_Sanitization::exclusion_patterns($value);
 
-        if (is_array($this->additional_regex_patterns)) {
+        if ($include_additional) {
             $regex_patterns = array_merge($regex_patterns, $this->additional_regex_patterns);
         }
 
@@ -982,14 +988,6 @@ class Xcloner_Filesystem
             //$this->excluded_files[] ="wp-content\/backups(.*)$";
 
             foreach ($regex_patterns as $excluded_file_pattern) {
-                if (substr(
-                        $excluded_file_pattern,
-                        strlen($excluded_file_pattern) - 1,
-                        strlen($excluded_file_pattern)
-                    ) == "\r") {
-                    $excluded_file_pattern = substr($excluded_file_pattern, 0, strlen($excluded_file_pattern) - 1);
-                }
-
                 if ($file['path'] == "/") {
                     $needle = "/";
                 } else {
@@ -997,13 +995,48 @@ class Xcloner_Filesystem
                 }
                 //echo $needle."---".$excluded_file_pattern."---\n";
 
-                if (@preg_match("/(^|^\/)" . $excluded_file_pattern . "/i", $needle)) {
+                if (@preg_match(Xcloner_Sanitization::exclusion_expression($excluded_file_pattern), $needle)) {
+                    // A legacy empty match stops evaluation without excluding the file.
                     return $excluded_file_pattern;
                 }
             }
         }
 
         return false;
+    }
+
+    public function is_pre_update_directory_excluded($root, $target)
+    {
+        $root = realpath($root);
+        $target = realpath($target);
+        if ($root === false || $target === false) {
+            return true;
+        }
+
+        $relative = trim(substr($target, strlen(rtrim($root, DIRECTORY_SEPARATOR))), DIRECTORY_SEPARATOR);
+        if ($relative === '') {
+            return false;
+        }
+
+        $path = '';
+        foreach (explode(DIRECTORY_SEPARATOR, $relative) as $segment) {
+            $path .= ($path === '' ? '' : '/') . $segment;
+            foreach ($this->excluded_files_by_default as $excluded) {
+                if (strpos($path, $excluded) === 0) {
+                    return true;
+                }
+            }
+            if ($this->is_excluded_regex(array('path' => $path), false)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    public function set_pre_update_filter($filter)
+    {
+        $this->pre_update_filter = $filter;
     }
 
     public function store_file($file, $storage = 'start_filesystem')

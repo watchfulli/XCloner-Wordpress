@@ -62,9 +62,11 @@ if (!defined('WPINC')) {
             &nbsp;
         </div>
         <div class=" col s12 m6">
-            <a class="btn" target="_blank" id="onedrive_authorization_click" onclick="jQuery(this).attr('href', jQuery(this).attr('target_href') + '&client_id=' + jQuery('#onedrive_client_id').val());
-                                       jQuery('.onedrive-action').click()" href="#"
-                target_href="https://login.microsoftonline.com/common/oauth2/v2.0/authorize?scope=offline_access files.readwrite.all  files.read files.read.all files.readwrite&response_type=code&redirect_uri=<?php echo esc_url(get_admin_url(''))?>"><?php echo sprintf(__('Authorize OneDrive', 'xcloner-backup-and-restore')) // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped ?></a>
+            <p><?php esc_html_e('Enable OneDrive and save your settings before authorizing.', 'xcloner-backup-and-restore'); ?></p>
+            <a class="btn" id="onedrive_authorization_click"
+               href="<?php echo esc_url(wp_nonce_url(admin_url('admin-post.php?action=xcloner_onedrive_authorize'), 'xcloner_onedrive_authorize')); ?>">
+                <?php esc_html_e('Authorize OneDrive', 'xcloner-backup-and-restore'); ?>
+            </a>
 
         </div>
     </div>
