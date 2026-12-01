@@ -1,3 +1,12 @@
+= 4.9.0 =
+* Tested on WordPress 7.2 RC3.
+* Replace direct PHP invocations with WP-CLI commands for scheduled backups and archive management. Update existing system cron entries to use `wp xcloner_generate_backup --profile=PROFILE`.
+* Use WordPress directory settings for pre-update backups of plugins, themes, and translations. Report when the update target is outside the configured backup root.
+* Validate backup settings and exclusion patterns, and tighten AJAX validation for backup and restore operations.
+* Keep existing exclusion rules in compatibility mode until an administrator confirms the reviewed list. Show pre-update directory coverage in Settings and warn administrators when a pre-update backup is skipped.
+* Use a PHP 8-compatible Backblaze adapter and verify streamed downloads without loading the complete archive into memory.
+* Improve startup error notices and avoid a PHP deprecation when processing empty backup file-list rows.
+
 = 4.8.9 =
 * Fix Amazon S3 request signing and exception handling in packaged builds.
 * Make the PHP-Scoper memory limit configurable.
